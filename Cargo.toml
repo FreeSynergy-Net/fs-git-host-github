@@ -1,0 +1,23 @@
+[package]
+name = "fs-git-host-github"
+description = "The GitHub kind of the git host standard: reads the CI runs of a commit and the host's own head of a ref (counted, conditional, bounded) behind two ports: the HTTP read and the clock"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["FreeSynergy <support@freesynergy.net>"]
+repository = "https://github.com/FreeSynergy-Net/fs-git-host-github"
+rust-version = "1.95"
+publish = ["freesynergy"]
+
+[dependencies]
+# The standard this kind answers: checked values, `HostCiRead`, the open `Answer`.
+fs-module-git = { version = "0.2.0", registry = "freesynergy" }
+# `Utc` of the answers.
+fs-kernel-types = { version = "0.2.5", registry = "freesynergy" }
+async-trait = "0.1"
+# The answers of the host are read as plain values (no derive, no schema of ours).
+serde_json = "1"
+
+[dev-dependencies]
+fs-module-git = { version = "0.2.0", registry = "freesynergy", features = ["kit"] }
+futures = { version = "0.3", default-features = false, features = ["executor"] }

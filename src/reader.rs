@@ -1,0 +1,242 @@
+//! `GitHubReader`: the host's CI runs of a commit and its own head of a ref, over the two ports. Every call is counted; the budget the host
+//! reports is kept and a floor stops the reads before the host does (`Pending`, never a bare 403); an `ETag` is sent back so an unchanged
+//! answer (304) costs no budget; a list the host cut is `Pending(Incomplete)`, never a shorter list.
+//!
+//! Pattern: Proxy (counting, conditional) over the HTTP port, Template Method for one read (budget, get, status, parse).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use fs_kernel_types::Utc;
+use fs_module_git::{
+    Answer, CiJob, CiRun, CiScope, CommitId, Cost, HostCiRead, HostRefusal, HostRepo, Pending,
+    PendingWhy, RefName,
+};
+use serde_json::Value;
+
+use crate::map;
+use crate::ports::{Clock, HttpGet, Response};
+
+/// The most runs and jobs one page holds (the page size asked for).
+const PAGE: usize = 100;
+
+/// Why a read stopped before it had its facts.
+enum Stop {
+    Pending(Pending),
+    Refused(HostRefusal),
+}
+
+/// The GitHub kind.
+pub struct GitHubReader<H, C> {
+    http: H,
+    clock: C,
+    /// The account the HTTP port speaks for: part of every cache key, so one account's answer is never served to another.
+    account: String,
+    floor: u32,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    remaining: Option<u32>,
+    reset: Option<i64>,
+    cache: HashMap<String, (String, Vec<u8>)>,
+}
+
+impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
+    /// A reader that stops when the host's reported remaining budget is under `floor`.
+    #[must_use]
+    pub fn new(http: H, clock: C, account: &str, floor: u32) -> Self {
+        Self {
+            http,
+            clock,
+            account: account.to_owned(),
+            floor,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    fn until(&self, reset: Option<i64>) -> Option<Utc> {
+        reset
+            .and_then(|s| s.checked_mul(1000))
+            .map(Utc::from_millis)
+    }
+
+    fn pending(&self, why: PendingWhy, reset: Option<i64>) -> Stop {
+        Stop::Pending(Pending {
+            why,
+            until: self.until(reset),
+        })
+    }
+
+    /// One counted GET, as a JSON value.
+    async fn fetch(&self, path: &str, calls: &mut u32) -> Result<Value, Stop> {
+        let key = format!("{}|{path}", self.account);
+        let (known, floor_reset) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))?;
+            if state.remaining.is_some_and(|r| r < self.floor) {
+                return Err(self.pending(PendingWhy::BudgetLow, state.reset));
+            }
+            (
+                state.cache.get(&key).map(|(etag, _)| etag.clone()),
+                state.reset,
+            )
+        };
+        *calls += 1;
+        let answer = self
+            .http
+            .get(path, known.as_deref())
+            .await
+            .map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))?;
+        if let Ok(mut state) = self.state.lock() {
+            state.remaining = answer.remaining.or(state.remaining);
+            state.reset = answer.reset.or(state.reset);
+        }
+        let body = self.body_of(&key, &answer, floor_reset)?;
+        serde_json::from_slice(&body).map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))
+    }
+
+    /// The body of an answer by its status; a 304 gives the cached body of the key.
+    fn body_of(&self, key: &str, answer: &Response, reset: Option<i64>) -> Result<Vec<u8>, Stop> {
+        let reset = answer.reset.or(reset);
+        match answer.status {
+            200 => {
+                if let (Some(etag), Ok(mut state)) = (&answer.etag, self.state.lock()) {
+                    state
+                        .cache
+                        .insert(key.to_owned(), (etag.clone(), answer.body.clone()));
+                }
+                Ok(answer.body.clone())
+            }
+            304 => self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
+                .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)),
+            404 => Err(Stop::Refused(HostRefusal::NotFound)),
+            429 => Err(self.pending(PendingWhy::RateLimited, reset)),
+            403 if answer.retry_after.is_some() || answer.remaining == Some(0) => {
+                Err(self.pending(PendingWhy::RateLimited, reset))
+            }
+            401 | 403 => Err(Stop::Refused(HostRefusal::Forbidden)),
+            _ => Err(self.pending(PendingWhy::UnreachableForNow, None)),
+        }
+    }
+
+    /// The open answer of a finished read: facts with the clock and the counted calls, or why not.
+    fn settle<T>(&self, result: Result<T, Stop>, calls: u32) -> Answer<T> {
+        match result {
+            Ok(value) => Answer::Facts {
+                value,
+                read_at: self.clock.now(),
+                cost: Cost(calls),
+            },
+            Err(Stop::Pending(p)) => Answer::Pending(p),
+            Err(Stop::Refused(r)) => Answer::Refused(r),
+        }
+    }
+
+    async fn runs_of(
+        &self,
+        repo: &HostRepo,
+        commit: &CommitId,
+        scope: &CiScope,
+        calls: &mut u32,
+    ) -> Result<Vec<CiRun>, Stop> {
+        let mut path = format!("/repos/{repo}/actions/runs?head_sha={commit}&per_page={PAGE}");
+        if let CiScope::OnBranch(branch) = scope {
+            let short = branch.as_str().trim_start_matches("refs/heads/");
+            path.push_str(&format!("&branch={short}"));
+        }
+        let list = self.fetch(&path, calls).await?;
+        let runs = list
+            .get("workflow_runs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
+        if list
+            .get("total_count")
+            .and_then(Value::as_u64)
+            .is_none_or(|n| n as usize > runs.len())
+        {
+            return Err(self.pending(PendingWhy::Incomplete, None));
+        }
+        let mut out = Vec::new();
+        for raw in runs {
+            let Some(id) = raw.get("id").and_then(Value::as_u64) else {
+                return Err(self.pending(PendingWhy::UnreachableForNow, None));
+            };
+            let jobs = self.jobs_of(repo, id, calls).await?;
+            let Some(run) = map::run(raw, commit, jobs) else {
+                continue;
+            };
+            let wanted = match scope {
+                CiScope::AnyBranchOf(prefix) => run.branch.is_under(prefix),
+                _ => true,
+            };
+            if wanted {
+                out.push(run);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn jobs_of(&self, repo: &HostRepo, id: u64, calls: &mut u32) -> Result<Vec<CiJob>, Stop> {
+        let path = format!("/repos/{repo}/actions/runs/{id}/jobs?filter=latest&per_page={PAGE}");
+        let list = self.fetch(&path, calls).await?;
+        let jobs = list
+            .get("jobs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
+        if list
+            .get("total_count")
+            .and_then(Value::as_u64)
+            .is_none_or(|n| n as usize > jobs.len())
+        {
+            return Err(self.pending(PendingWhy::Incomplete, None));
+        }
+        jobs.iter()
+            .map(|j| map::job(j).ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)))
+            .collect()
+    }
+}
+
+#[async_trait]
+impl<H: HttpGet, C: Clock> HostCiRead for GitHubReader<H, C> {
+    async fn runs(
+        &self,
+        repo: &HostRepo,
+        commit: &CommitId,
+        scope: &CiScope,
+    ) -> Answer<Vec<CiRun>> {
+        let mut calls = 0;
+        let result = self.runs_of(repo, commit, scope, &mut calls).await;
+        self.settle(result, calls)
+    }
+
+    async fn ref_of(&self, repo: &HostRepo, r: &RefName) -> Answer<CommitId> {
+        let mut calls = 0;
+        let path = format!(
+            "/repos/{repo}/git/ref/{}",
+            r.as_str().trim_start_matches("refs/")
+        );
+        let result = match self.fetch(&path, &mut calls).await {
+            Ok(v) => {
+                let object = v.get("object");
+                let sha = object.and_then(|o| o.get("sha")).and_then(Value::as_str);
+                let is_commit =
+                    object.and_then(|o| o.get("type")).and_then(Value::as_str) == Some("commit");
+                match (sha.map(CommitId::new), is_commit) {
+                    (Some(Ok(id)), true) => Ok(id),
+                    _ => Err(Stop::Refused(HostRefusal::NotFound)),
+                }
+            }
+            Err(stop) => Err(stop),
+        };
+        self.settle(result, calls)
+    }
+}
