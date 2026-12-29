@@ -8,7 +8,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use fs_git_host_github::{Clock, GitHubReader, HttpGet, Response, Unreachable};
+use fs_core_connections::{HttpGet, Response, Unreachable, UnreachableReason};
+use fs_git_host_github::{Clock, GitHubReader};
 use fs_kernel_types::Utc;
 use fs_module_git::{Answer, CiScope, CommitId, HostCiRead, HostRepo};
 
@@ -44,7 +45,7 @@ impl HttpGet for &Fake {
             .expect("lock")
             .get_mut(path)
             .and_then(VecDeque::pop_front)
-            .ok_or(Unreachable)
+            .ok_or(Unreachable::new(UnreachableReason::Network))
     }
 }
 
@@ -57,11 +58,12 @@ impl Clock for Fixed {
 }
 
 pub fn ok(body: &str) -> Response {
-    Response {
-        status: 200,
-        body: body.as_bytes().to_vec(),
-        ..Response::default()
-    }
+    Response::new(200, body.as_bytes().to_vec()).expect("a body within the bound")
+}
+
+/// An answer without a body.
+pub fn bare(status: u16) -> Response {
+    Response::new(status, Vec::new()).expect("an empty body")
 }
 
 pub fn repo() -> HostRepo {

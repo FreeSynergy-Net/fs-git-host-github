@@ -6,7 +6,6 @@
 
 mod support;
 
-use fs_git_host_github::Response;
 use fs_kernel_types::Utc;
 use fs_module_git::{
     Answer, CiEvent, CiState, HostCiRead, HostRefusal, Outcome, PendingWhy, RefName,
@@ -91,16 +90,16 @@ fn the_hosts_refusals_are_pending_or_refused_with_their_reason() {
         (404, None, None, "not-found"),
         (502, None, None, "unreachable"),
     ] {
-        let fake = Fake::default().with(
-            RUNS,
-            Response {
-                status,
-                remaining,
-                retry_after: retry,
-                reset: Some(2_000),
-                ..Response::default()
-            },
-        );
+        let fake = Fake::default().with(RUNS, {
+            let mut answer = bare(status).with_reset(2_000);
+            if let Some(remaining) = remaining {
+                answer = answer.with_remaining(remaining);
+            }
+            if let Some(seconds) = retry {
+                answer = answer.with_retry_after(seconds);
+            }
+            answer
+        });
         let got = match runs(&reader(&fake, 0)) {
             Answer::Pending(p) if p.why == PendingWhy::RateLimited => "rate",
             Answer::Pending(p) if p.why == PendingWhy::UnreachableForNow => "unreachable",
@@ -114,14 +113,7 @@ fn the_hosts_refusals_are_pending_or_refused_with_their_reason() {
 
 #[test]
 fn under_the_floor_the_reader_stops_before_the_host_does() {
-    let fake = Fake::default().with(
-        RUNS,
-        Response {
-            remaining: Some(5),
-            reset: Some(2_000),
-            ..ok(&list(&[], 0))
-        },
-    );
+    let fake = Fake::default().with(RUNS, ok(&list(&[], 0)).with_remaining(5).with_reset(2_000));
     let r = reader(&fake, 10);
     assert!(matches!(runs(&r), Answer::Facts { .. }));
     let Answer::Pending(p) = runs(&r) else {
@@ -138,17 +130,10 @@ fn under_the_floor_the_reader_stops_before_the_host_does() {
 
 #[test]
 fn an_unchanged_answer_is_asked_with_its_etag_and_served_from_the_cache() {
-    let first = Response {
-        etag: Some("\"abc\"".to_owned()),
-        ..ok(&list(&[], 0))
-    };
-    let fake = Fake::default().with(RUNS, first).with(
-        RUNS,
-        Response {
-            status: 304,
-            ..Response::default()
-        },
-    );
+    let first = ok(&list(&[], 0))
+        .with_etag("\"abc\"")
+        .expect("an entity tag");
+    let fake = Fake::default().with(RUNS, first).with(RUNS, bare(304));
     let r = reader(&fake, 0);
     let (a, b) = (runs(&r), runs(&r));
     assert_eq!(

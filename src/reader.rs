@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::encode::{encode, encode_path};
 use crate::map;
-use crate::ports::{Clock, HttpGet, Response};
+use fs_core_connections::{HttpGet, Response, UnreachableReason};
+
+use crate::ports::Clock;
 
 /// The most answers the cache holds (it is emptied when it is full: a bound, not a policy).
 const MAX_CACHED: usize = 256;
@@ -94,10 +96,14 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             .http
             .get(path, known.as_deref())
             .await
-            .map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))?;
+            .map_err(|e| match e.reason() {
+                // a refused lease is not a matter of waiting
+                UnreachableReason::LeaseRefused => Stop::Refused(HostRefusal::Forbidden),
+                _ => self.pending(PendingWhy::UnreachableForNow, None),
+            })?;
         if let Ok(mut state) = self.state.lock() {
-            state.remaining = answer.remaining.or(state.remaining);
-            state.reset = answer.reset.or(state.reset);
+            state.remaining = answer.remaining().or(state.remaining);
+            state.reset = answer.reset().or(state.reset);
         }
         let body = self.body_of(&key, &answer, floor_reset)?;
         serde_json::from_slice(&body).map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))
@@ -105,18 +111,18 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
 
     /// The body of an answer by its status; a 304 gives the cached body of the key.
     fn body_of(&self, key: &str, answer: &Response, reset: Option<i64>) -> Result<Vec<u8>, Stop> {
-        let reset = answer.reset.or(reset);
-        match answer.status {
+        let reset = answer.reset().or(reset);
+        match answer.status() {
             200 => {
-                if let (Some(etag), Ok(mut state)) = (&answer.etag, self.state.lock()) {
+                if let (Some(etag), Ok(mut state)) = (answer.etag(), self.state.lock()) {
                     if state.cache.len() >= MAX_CACHED {
                         state.cache.clear();
                     }
                     state
                         .cache
-                        .insert(key.to_owned(), (etag.clone(), answer.body.clone()));
+                        .insert(key.to_owned(), (etag.to_owned(), answer.body().to_vec()));
                 }
-                Ok(answer.body.clone())
+                Ok(answer.body().to_vec())
             }
             304 => self
                 .state
@@ -126,7 +132,7 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)),
             404 => Err(Stop::Refused(HostRefusal::NotFound)),
             429 => Err(self.pending(PendingWhy::RateLimited, reset)),
-            403 if answer.retry_after.is_some() || answer.remaining == Some(0) => {
+            403 if answer.retry_after().is_some() || answer.remaining() == Some(0) => {
                 Err(self.pending(PendingWhy::RateLimited, reset))
             }
             401 | 403 => Err(Stop::Refused(HostRefusal::Forbidden)),
