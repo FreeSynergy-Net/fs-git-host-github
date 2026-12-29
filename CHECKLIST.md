@@ -5,4 +5,3 @@
 - [ ] 29.12. A run of a reusable workflow names the repository and commit of its file (`WorkflowRef::source`): read from the run's `referenced_workflows` once a row with a real answer exists.
 - [ ] 29.12. Run times: the kind has no timeout of its own (the port's implementation owns it); a row with a port that never answers is the port's.
 - [ ] 29.12. The first release: tag after the content and security rows; the `security-list.toml` entry is needed; `.fs/ci-patch.toml` leaves with the registry version of `fs-module-git` 0.2.0.
-- [ ] 30.12. The CI-only head needs `.fs/ci-patch.toml` to name `fs-core-connections` (branch `c3-http-get`, 5e0d1b5a, once pushed) beside `fs-module-git`, and the lock made with both.

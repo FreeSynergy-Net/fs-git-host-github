@@ -32,6 +32,25 @@ enum Stop {
     Refused(HostRefusal),
 }
 
+/// The instant the host said to wait for (its reset, seconds since the epoch).
+fn until(reset: Option<i64>) -> Option<Utc> {
+    reset
+        .and_then(|s| s.checked_mul(1000))
+        .map(Utc::from_millis)
+}
+
+fn pending(why: PendingWhy, reset: Option<i64>) -> Stop {
+    Stop::Pending(Pending {
+        why,
+        until: until(reset),
+    })
+}
+
+/// The host's list holds fewer entries than its own total (it cut the list), or gave no total.
+fn cut(total: Option<u64>, got: usize) -> bool {
+    !total.is_some_and(|n| usize::try_from(n).is_ok_and(|n| n <= got))
+}
+
 /// The GitHub kind.
 pub struct GitHubReader<H, C> {
     http: H,
@@ -62,19 +81,6 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
         }
     }
 
-    fn until(&self, reset: Option<i64>) -> Option<Utc> {
-        reset
-            .and_then(|s| s.checked_mul(1000))
-            .map(Utc::from_millis)
-    }
-
-    fn pending(&self, why: PendingWhy, reset: Option<i64>) -> Stop {
-        Stop::Pending(Pending {
-            why,
-            until: self.until(reset),
-        })
-    }
-
     /// One counted GET, as a JSON value.
     async fn fetch(&self, path: &str, calls: &mut u32) -> Result<Value, Stop> {
         let key = format!("{}|{path}", self.account);
@@ -82,9 +88,9 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             let state = self
                 .state
                 .lock()
-                .map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))?;
+                .map_err(|_| pending(PendingWhy::UnreachableForNow, None))?;
             if state.remaining.is_some_and(|r| r < self.floor) {
-                return Err(self.pending(PendingWhy::BudgetLow, state.reset));
+                return Err(pending(PendingWhy::BudgetLow, state.reset));
             }
             (
                 // an entity tag is sent back only when it passes the check of the port (a stored one that does not is not sent)
@@ -104,14 +110,14 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             .map_err(|e| match e.reason() {
                 // a refused lease is not a matter of waiting
                 UnreachableReason::LeaseRefused => Stop::Refused(HostRefusal::Forbidden),
-                _ => self.pending(PendingWhy::UnreachableForNow, None),
+                _ => pending(PendingWhy::UnreachableForNow, None),
             })?;
         if let Ok(mut state) = self.state.lock() {
             state.remaining = answer.remaining().or(state.remaining);
             state.reset = answer.reset().or(state.reset);
         }
         let body = self.body_of(&key, &answer, floor_reset)?;
-        serde_json::from_slice(&body).map_err(|_| self.pending(PendingWhy::UnreachableForNow, None))
+        serde_json::from_slice(&body).map_err(|_| pending(PendingWhy::UnreachableForNow, None))
     }
 
     /// The body of an answer by its status; a 304 gives the cached body of the key.
@@ -134,16 +140,16 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 .lock()
                 .ok()
                 .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
-                .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)),
+                .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None)),
             // a redirect is a status, never followed: the answer is not usable now
-            300..=399 => Err(self.pending(PendingWhy::UnreachableForNow, None)),
+            300..=399 => Err(pending(PendingWhy::UnreachableForNow, None)),
             404 => Err(Stop::Refused(HostRefusal::NotFound)),
-            429 => Err(self.pending(PendingWhy::RateLimited, reset)),
+            429 => Err(pending(PendingWhy::RateLimited, reset)),
             403 if answer.retry_after().is_some() || answer.remaining() == Some(0) => {
-                Err(self.pending(PendingWhy::RateLimited, reset))
+                Err(pending(PendingWhy::RateLimited, reset))
             }
             401 | 403 => Err(Stop::Refused(HostRefusal::Forbidden)),
-            _ => Err(self.pending(PendingWhy::UnreachableForNow, None)),
+            _ => Err(pending(PendingWhy::UnreachableForNow, None)),
         }
     }
 
@@ -170,35 +176,32 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
         let mut path = format!("/repos/{repo}/actions/runs?head_sha={commit}&per_page={PAGE}");
         if let CiScope::OnBranch(branch) = scope {
             let short = branch.as_str().trim_start_matches("refs/heads/");
-            path.push_str(&format!("&branch={}", encode(short)));
+            path.push_str("&branch=");
+            path.push_str(&encode(short));
         }
         let list = self.fetch(&path, calls).await?;
         let runs = list
             .get("workflow_runs")
             .and_then(Value::as_array)
-            .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
-        if list
-            .get("total_count")
-            .and_then(Value::as_u64)
-            .is_none_or(|n| n as usize > runs.len())
-        {
-            return Err(self.pending(PendingWhy::Incomplete, None));
+            .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None))?;
+        if cut(list.get("total_count").and_then(Value::as_u64), runs.len()) {
+            return Err(pending(PendingWhy::Incomplete, None));
         }
         let mut out = Vec::new();
         for raw in runs {
             let Some(id) = raw.get("id").and_then(Value::as_u64) else {
-                return Err(self.pending(PendingWhy::UnreachableForNow, None));
+                return Err(pending(PendingWhy::UnreachableForNow, None));
             };
             // Only a run of ANOTHER commit is no fact of this question. Any other field that is missing or odd (a completed run without a
             // conclusion, an unknown status, no head repository) makes the WHOLE answer pending: a red run must never vanish from the list.
             match raw.get("head_sha").and_then(Value::as_str) {
                 Some(sha) if sha != commit.as_str() => continue,
                 Some(_) => {}
-                None => return Err(self.pending(PendingWhy::UnreachableForNow, None)),
+                None => return Err(pending(PendingWhy::UnreachableForNow, None)),
             }
             let jobs = self.jobs_of(repo, id, calls).await?;
             let run = map::run(raw, commit, jobs)
-                .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
+                .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None))?;
             let wanted = match scope {
                 CiScope::AnyBranchOf(prefix) => run.branch.is_under(prefix),
                 _ => true,
@@ -216,16 +219,12 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
         let jobs = list
             .get("jobs")
             .and_then(Value::as_array)
-            .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
-        if list
-            .get("total_count")
-            .and_then(Value::as_u64)
-            .is_none_or(|n| n as usize > jobs.len())
-        {
-            return Err(self.pending(PendingWhy::Incomplete, None));
+            .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None))?;
+        if cut(list.get("total_count").and_then(Value::as_u64), jobs.len()) {
+            return Err(pending(PendingWhy::Incomplete, None));
         }
         jobs.iter()
-            .map(|j| map::job(j).ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)))
+            .map(|j| map::job(j).ok_or_else(|| pending(PendingWhy::UnreachableForNow, None)))
             .collect()
     }
 }
