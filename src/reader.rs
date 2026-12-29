@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use fs_kernel_types::Utc;
+use fs_core_time::Utc;
 use fs_module_git::{
     Answer, CiJob, CiRun, CiScope, CommitId, Cost, HostCiRead, HostRefusal, HostRepo, Pending,
     PendingWhy, RefName,

@@ -3,7 +3,7 @@
 //!
 //! Pattern: Port (hexagonal): implemented by the composition, rows use a fixed one.
 
-use fs_kernel_types::Utc;
+use fs_core_time::Utc;
 
 /// The kind's clock.
 pub trait Clock: Send + Sync {

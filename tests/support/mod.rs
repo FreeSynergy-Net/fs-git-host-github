@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use fs_core_connections::{HttpGet, Response, Unreachable, UnreachableReason};
 use fs_git_host_github::{Clock, GitHubReader};
-use fs_kernel_types::Utc;
+use fs_core_time::Utc;
 use fs_module_git::{Answer, CiScope, CommitId, HostCiRead, HostRepo};
 
 pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

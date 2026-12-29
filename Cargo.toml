@@ -13,7 +13,7 @@ publish = ["freesynergy"]
 # The standard this kind answers: checked values, `HostCiRead`, the open `Answer`.
 fs-module-git = { version = "0.2.0", registry = "freesynergy" }
 # `Utc` of the answers.
-fs-kernel-types = { version = "0.2.5", registry = "freesynergy" }
+fs-core-time = { version = "0.4.0", registry = "freesynergy" }
 # The port of one bounded HTTPS GET (`HttpGet`, `Response`, `Unreachable`), shared with the one HTTP implementation.
 fs-core-connections = { version = "0.2.0", registry = "freesynergy" }
 async-trait = "0.1"

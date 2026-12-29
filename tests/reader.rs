@@ -6,7 +6,7 @@
 
 mod support;
 
-use fs_kernel_types::Utc;
+use fs_core_time::Utc;
 use fs_module_git::{
     Answer, CiEvent, CiState, HostCiRead, HostRefusal, Outcome, PendingWhy, RefName,
 };
