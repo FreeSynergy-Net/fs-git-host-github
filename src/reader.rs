@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::encode::{encode, encode_path};
 use crate::map;
-use fs_core_connections::{HttpGet, Response, UnreachableReason};
+use fs_core_connections::{HttpGet, Response, UnreachableReason, check_entity_tag};
 
 use crate::ports::Clock;
 
@@ -87,7 +87,12 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 return Err(self.pending(PendingWhy::BudgetLow, state.reset));
             }
             (
-                state.cache.get(&key).map(|(etag, _)| etag.clone()),
+                // an entity tag is sent back only when it passes the check of the port (a stored one that does not is not sent)
+                state
+                    .cache
+                    .get(&key)
+                    .map(|(etag, _)| etag.clone())
+                    .filter(|etag| check_entity_tag(etag).is_ok()),
                 state.reset,
             )
         };
@@ -130,6 +135,8 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 .ok()
                 .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
                 .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None)),
+            // a redirect is a status, never followed: the answer is not usable now
+            300..=399 => Err(self.pending(PendingWhy::UnreachableForNow, None)),
             404 => Err(Stop::Refused(HostRefusal::NotFound)),
             429 => Err(self.pending(PendingWhy::RateLimited, reset)),
             403 if answer.retry_after().is_some() || answer.remaining() == Some(0) => {

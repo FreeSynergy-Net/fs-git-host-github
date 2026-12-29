@@ -185,3 +185,19 @@ fn the_hosts_own_head_of_a_ref_is_a_commit_never_a_tag_object() {
         Answer::Refused(HostRefusal::NotFound)
     );
 }
+
+#[test]
+fn a_redirect_is_never_followed_and_a_304_without_a_cache_is_not_usable() {
+    for status in [301, 302, 307, 308, 304] {
+        let fake = Fake::default().with(RUNS, bare(status));
+        let Answer::Pending(p) = runs(&reader(&fake, 0)) else {
+            panic!("{status}: pending")
+        };
+        assert_eq!(p.why, PendingWhy::UnreachableForNow, "{status}");
+        assert_eq!(
+            fake.seen.lock().expect("lock").len(),
+            1,
+            "{status}: one call, no follow"
+        );
+    }
+}
