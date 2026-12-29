@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 #![warn(clippy::pedantic)]
 
+mod encode;
 mod map;
 mod ports;
 mod reader;

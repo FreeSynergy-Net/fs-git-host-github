@@ -4,105 +4,14 @@
 //! Intended mutants: an unknown event read as `Push`; a cut list returned as a shorter list; a 304 that costs a call or loses the body;
 //! the floor ignored.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+mod support;
 
-use async_trait::async_trait;
-use fs_git_host_github::{Clock, GitHubReader, HttpGet, Response, Unreachable};
+use fs_git_host_github::Response;
 use fs_kernel_types::Utc;
 use fs_module_git::{
-    Answer, CiEvent, CiScope, CiState, CommitId, HostCiRead, HostRefusal, HostRepo, Outcome,
-    PendingWhy, RefName,
+    Answer, CiEvent, CiState, HostCiRead, HostRefusal, Outcome, PendingWhy, RefName,
 };
-
-const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-
-#[derive(Default)]
-struct Fake {
-    routes: Mutex<HashMap<String, VecDeque<Response>>>,
-    seen: Mutex<Vec<(String, Option<String>)>>,
-}
-
-impl Fake {
-    fn with(self, path: &str, response: Response) -> Self {
-        self.routes
-            .lock()
-            .expect("lock")
-            .entry(path.to_owned())
-            .or_default()
-            .push_back(response);
-        self
-    }
-}
-
-#[async_trait]
-impl HttpGet for &Fake {
-    async fn get(&self, path: &str, if_none_match: Option<&str>) -> Result<Response, Unreachable> {
-        self.seen
-            .lock()
-            .expect("lock")
-            .push((path.to_owned(), if_none_match.map(str::to_owned)));
-        self.routes
-            .lock()
-            .expect("lock")
-            .get_mut(path)
-            .and_then(VecDeque::pop_front)
-            .ok_or(Unreachable)
-    }
-}
-
-struct Fixed;
-
-impl Clock for Fixed {
-    fn now(&self) -> Utc {
-        Utc::from_millis(1_000)
-    }
-}
-
-fn ok(body: &str) -> Response {
-    Response {
-        status: 200,
-        body: body.as_bytes().to_vec(),
-        ..Response::default()
-    }
-}
-
-fn repo() -> HostRepo {
-    HostRepo::new("FreeSynergy-Net", "rows").expect("repo")
-}
-
-fn commit() -> CommitId {
-    CommitId::new(SHA).expect("id")
-}
-
-const RUNS: &str = "/repos/FreeSynergy-Net/rows/actions/runs?head_sha=0123456789abcdef0123456789abcdef01234567&per_page=100";
-
-fn run_json(id: u64, event: &str, head_repo: &str, sha: &str) -> String {
-    format!(
-        r#"{{"id":{id},"name":"check","path":".github/workflows/check.yml","event":"{event}","head_branch":"main","head_sha":"{sha}","run_attempt":2,"status":"completed","conclusion":"success","head_repository":{{"full_name":"{head_repo}"}}}}"#
-    )
-}
-
-fn list(runs: &[String], total: usize) -> String {
-    format!(
-        r#"{{"total_count":{total},"workflow_runs":[{}]}}"#,
-        runs.join(",")
-    )
-}
-
-fn jobs_path(id: u64) -> String {
-    format!("/repos/FreeSynergy-Net/rows/actions/runs/{id}/jobs?filter=latest&per_page=100")
-}
-
-const JOBS: &str = r#"{"total_count":2,"jobs":[{"name":"check","status":"completed","conclusion":"success"},{"name":"windows","status":"in_progress"}]}"#;
-
-fn reader(fake: &Fake, floor: u32) -> GitHubReader<&Fake, Fixed> {
-    GitHubReader::new(fake, Fixed, "the-account", floor)
-}
-
-fn runs(r: &GitHubReader<&Fake, Fixed>) -> Answer<Vec<fs_module_git::CiRun>> {
-    futures::executor::block_on(r.runs(&repo(), &commit(), &CiScope::AnyEvent))
-}
+use support::*;
 
 #[test]
 fn a_push_run_with_its_jobs_is_read_as_facts_and_counted() {
@@ -142,8 +51,7 @@ fn a_forks_run_of_the_same_commit_names_its_own_repository_and_an_unknown_event_
             )),
         )
         .with(&jobs_path(1), ok(JOBS))
-        .with(&jobs_path(2), ok(JOBS))
-        .with(&jobs_path(3), ok(JOBS));
+        .with(&jobs_path(2), ok(JOBS));
     let Answer::Facts { value, .. } = runs(&reader(&fake, 0)) else {
         panic!("facts")
     };

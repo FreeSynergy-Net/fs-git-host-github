@@ -15,9 +15,12 @@ use fs_module_git::{
 };
 use serde_json::Value;
 
+use crate::encode::{encode, encode_path};
 use crate::map;
 use crate::ports::{Clock, HttpGet, Response};
 
+/// The most answers the cache holds (it is emptied when it is full: a bound, not a policy).
+const MAX_CACHED: usize = 256;
 /// The most runs and jobs one page holds (the page size asked for).
 const PAGE: usize = 100;
 
@@ -106,6 +109,9 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
         match answer.status {
             200 => {
                 if let (Some(etag), Ok(mut state)) = (&answer.etag, self.state.lock()) {
+                    if state.cache.len() >= MAX_CACHED {
+                        state.cache.clear();
+                    }
                     state
                         .cache
                         .insert(key.to_owned(), (etag.clone(), answer.body.clone()));
@@ -151,7 +157,7 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
         let mut path = format!("/repos/{repo}/actions/runs?head_sha={commit}&per_page={PAGE}");
         if let CiScope::OnBranch(branch) = scope {
             let short = branch.as_str().trim_start_matches("refs/heads/");
-            path.push_str(&format!("&branch={short}"));
+            path.push_str(&format!("&branch={}", encode(short)));
         }
         let list = self.fetch(&path, calls).await?;
         let runs = list
@@ -170,10 +176,16 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             let Some(id) = raw.get("id").and_then(Value::as_u64) else {
                 return Err(self.pending(PendingWhy::UnreachableForNow, None));
             };
+            // Only a run of ANOTHER commit is no fact of this question. Any other field that is missing or odd (a completed run without a
+            // conclusion, an unknown status, no head repository) makes the WHOLE answer pending: a red run must never vanish from the list.
+            match raw.get("head_sha").and_then(Value::as_str) {
+                Some(sha) if sha != commit.as_str() => continue,
+                Some(_) => {}
+                None => return Err(self.pending(PendingWhy::UnreachableForNow, None)),
+            }
             let jobs = self.jobs_of(repo, id, calls).await?;
-            let Some(run) = map::run(raw, commit, jobs) else {
-                continue;
-            };
+            let run = map::run(raw, commit, jobs)
+                .ok_or_else(|| self.pending(PendingWhy::UnreachableForNow, None))?;
             let wanted = match scope {
                 CiScope::AnyBranchOf(prefix) => run.branch.is_under(prefix),
                 _ => true,
@@ -222,7 +234,7 @@ impl<H: HttpGet, C: Clock> HostCiRead for GitHubReader<H, C> {
         let mut calls = 0;
         let path = format!(
             "/repos/{repo}/git/ref/{}",
-            r.as_str().trim_start_matches("refs/")
+            encode_path(r.as_str().trim_start_matches("refs/"))
         );
         let result = match self.fetch(&path, &mut calls).await {
             Ok(v) => {
