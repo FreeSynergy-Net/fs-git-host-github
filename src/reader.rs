@@ -264,6 +264,10 @@ impl<H: HttpGet, C: Clock> HostCiRead for GitHubReader<H, C> {
     }
 }
 
+#[path = "releases.rs"]
+mod releases;
+pub use releases::{AssetRef, Candidate, CollectError, Listing, MAX_CRATE_BYTES, ORG, Refusal};
+
 impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
     /// `None` only when the repository exists and the ref does not: a 404 of the ref is asked again against the repository, because the
     /// host answers 404 for both and "the repository is gone" must never read as "the tag is free".

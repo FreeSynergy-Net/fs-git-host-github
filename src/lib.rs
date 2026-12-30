@@ -11,6 +11,9 @@ mod encode;
 mod map;
 mod ports;
 mod reader;
+mod release_words;
 
 pub use ports::Clock;
-pub use reader::GitHubReader;
+pub use reader::{
+    AssetRef, Candidate, CollectError, GitHubReader, Listing, MAX_CRATE_BYTES, ORG, Refusal,
+};

@@ -17,6 +17,8 @@ fs-core-time = { version = "0.4.0", registry = "freesynergy" }
 # The port of one bounded HTTPS GET (`HttpGet`, `Response`, `Unreachable`), shared with the one HTTP implementation.
 fs-core-connections = { version = "0.2.0", registry = "freesynergy" }
 async-trait = "0.1"
+# The facts of a release (`RepoFacts`) and the crate-name rule of the registry index writer.
+fs-format-cargo-index = { version = "0.0.1", registry = "freesynergy" }
 # The answers of the host are read as plain values (no derive, no schema of ours).
 serde_json = "1"
 
