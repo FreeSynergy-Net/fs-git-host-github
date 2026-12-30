@@ -7,12 +7,14 @@
 #![deny(missing_docs)]
 #![warn(clippy::pedantic)]
 
+mod collect;
 mod encode;
 mod map;
 mod ports;
 mod reader;
 mod release_words;
 
+pub use collect::{AssetDownload, AttestationCheck, Checked, Collected, Downloaded, collect};
 pub use ports::Clock;
 pub use reader::{
     AssetRef, Candidate, CollectError, GitHubReader, Listing, MAX_CRATE_BYTES, ORG, Refusal,
