@@ -121,3 +121,58 @@ fn a_host_that_is_not_allowed_a_body_of_another_length_and_a_second_move_are_ref
             .contains("did not name a place")
     );
 }
+
+#[test]
+fn the_sink_refuses_past_the_listed_size_and_no_error_carries_the_signed_location() {
+    // a body longer than listed: the sink refuses at the first chunk past the size
+    let api = Fake::default().with(API_PATH, bare(302));
+    let objects = Fake::default().with("/x", ok("crate bytes and more"));
+    let down = HttpAssetDownload::new(
+        &api,
+        Pins {
+            fake: &objects,
+            host: "objects.example.org",
+        },
+    );
+    let why =
+        futures::executor::block_on(down.download(&repo_facts(), &asset(11))).expect_err("refused");
+    assert!(why.contains("stopped"), "{why}");
+    // the location names a signed query: it is in no refusal, whatever fails
+    let secret = "https://objects.example.org/x?sig=SECRETSIG";
+    for objects_script in [bare(302), ok("short")] {
+        let api = Fake::default().with(API_PATH, bare(302).with_location(secret));
+        let objects = Fake::default().with("/x?sig=SECRETSIG", objects_script);
+        let down = HttpAssetDownload::new(
+            &api,
+            Pins {
+                fake: &objects,
+                host: "objects.example.org",
+            },
+        );
+        let why = futures::executor::block_on(down.download(&repo_facts(), &asset(11)))
+            .expect_err("refused");
+        assert!(
+            !why.contains("SECRETSIG") && !why.contains("objects.example.org"),
+            "{why}"
+        );
+    }
+    // a host that is not allowed: named by no text either
+    let api = Fake::default().with(
+        API_PATH,
+        bare(302).with_location("https://evil.example/x?sig=SECRETSIG"),
+    );
+    let objects = Fake::default();
+    let down = HttpAssetDownload::new(
+        &api,
+        Pins {
+            fake: &objects,
+            host: "objects.example.org",
+        },
+    );
+    let why =
+        futures::executor::block_on(down.download(&repo_facts(), &asset(11))).expect_err("refused");
+    assert!(
+        !why.contains("SECRETSIG") && !why.contains("evil.example"),
+        "{why}"
+    );
+}

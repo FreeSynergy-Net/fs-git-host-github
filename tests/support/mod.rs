@@ -44,9 +44,15 @@ pub struct Canned {
     remaining: Option<u32>,
     reset: Option<i64>,
     retry_after: Option<u64>,
+    location: Option<String>,
 }
 
 impl Canned {
+    pub fn with_location(mut self, location: &str) -> Self {
+        self.location = Some(location.to_owned());
+        self
+    }
+
     pub fn with_etag(mut self, etag: &str) -> Result<Self, Unreachable> {
         fs_core_connections::check_entity_tag(etag)?;
         self.etag = Some(etag.to_owned());
@@ -72,7 +78,12 @@ impl Canned {
         let mut head = if self.status == 304 {
             Streamed::not_modified()
         } else if MOVED_STATUSES.contains(&self.status) {
-            let place = ServiceEndpoint::parse("https://objects.example.org/x").expect("endpoint");
+            let place = ServiceEndpoint::parse(
+                self.location
+                    .as_deref()
+                    .unwrap_or("https://objects.example.org/x"),
+            )
+            .expect("endpoint");
             Streamed::moved(self.status, place)?
         } else {
             Streamed::body(self.status, self.body.len() as u64)?
@@ -146,6 +157,7 @@ fn canned(status: u16, body: Vec<u8>) -> Canned {
         remaining: None,
         reset: None,
         retry_after: None,
+        location: None,
     }
 }
 

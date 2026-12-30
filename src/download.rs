@@ -1,6 +1,7 @@
 //! The download of one release asset over the HTTP port: the API names the place (a move, never followed by the connection), the kind
 //! checks that place against its allow list and reads the bytes from a SECOND port pinned to that host (it never held a credential).
-//! One hop only: a move from the second port is a refusal. The ceiling and the expected length are the size the host listed, so a short or
+//! One hop only: a move from the second port is a refusal. The location the API names carries a short-lived signed query: it is NEVER in an
+//! error, a log or a report here (reason codes only). The ceiling and the expected length are the size the host listed, so a short or
 //! long body fails; the digest is computed here from the bytes.
 //!
 //! Pattern: Adapter (the `AssetDownload` port of `collect` over the connection port).
@@ -57,9 +58,14 @@ impl<A: HttpGet, H: AssetHosts> AssetDownload for HttpAssetDownload<A, H> {
             .pinned(location)
             .ok_or_else(|| "the place of the bytes is not an allowed host".to_owned())?;
         let mut bytes = Vec::with_capacity(usize::try_from(asset.size).unwrap_or(0));
+        // the sink has its own bound: past the listed size it refuses, whatever the port does
+        let listed = usize::try_from(asset.size).unwrap_or(usize::MAX);
         let mut keep = |chunk: &[u8]| {
+            if bytes.len().saturating_add(chunk.len()) > listed {
+                return Err(Stop::Refused);
+            }
             bytes.extend_from_slice(chunk);
-            Ok::<(), Stop>(())
+            Ok(())
         };
         let head = second
             .get_into(location.path(), options, None, &mut keep)

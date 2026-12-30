@@ -14,7 +14,7 @@ use crate::release_types::CollectError;
 use crate::release_words::text;
 
 impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
-    /// All pages of a list path (`...?per_page=100`), read until a page is short.
+    /// All pages of a list path (`...?per_page=100`), read until an EMPTY page (a short page may sit in the middle: it ends nothing).
     pub(super) async fn pages(&self, base: &str, calls: &mut u32) -> Result<Vec<Value>, Stop> {
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
