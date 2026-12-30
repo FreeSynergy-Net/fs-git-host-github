@@ -125,7 +125,7 @@ dependencies = [
 [[package]]
 name = "fs-core-connections"
 version = "0.2.0"
-source = "git+https://github.com/FreeSynergy-Net/fs-core-connections?rev=3eef5bfa4c7dd35f336ab580444b785cb188ef6f#3eef5bfa4c7dd35f336ab580444b785cb188ef6f"
+source = "git+https://github.com/FreeSynergy-Net/fs-core-connections?rev=50fe0ec88d0b5a09487a12dd19247dbac43bbe78#50fe0ec88d0b5a09487a12dd19247dbac43bbe78"
 dependencies = [
  "async-trait",
 ]
@@ -165,7 +165,7 @@ dependencies = [
 [[package]]
 name = "fs-module-git"
 version = "0.4.0"
-source = "git+https://github.com/FreeSynergy-Net/fs-module-git?rev=0d4be380f2e32341dea2b580f3cff62369fb17ab#0d4be380f2e32341dea2b580f3cff62369fb17ab"
+source = "git+https://github.com/FreeSynergy-Net/fs-module-git?rev=99abf3c653912373ad78a30917f3f5442e950887#99abf3c653912373ad78a30917f3f5442e950887"
 dependencies = [
  "async-trait",
  "fs-core-time",
