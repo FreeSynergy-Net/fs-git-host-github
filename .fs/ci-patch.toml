@@ -1,4 +1,5 @@
 # CI patch by sha (tool step for a branch; NEVER on a landing head).
 [patch.freesynergy]
-fs-module-git = { git = "https://github.com/FreeSynergy-Net/fs-module-git", rev = "752957258905763e219ae8285594fff4750694c8" }
+fs-module-git = { git = "https://github.com/FreeSynergy-Net/fs-module-git", rev = "0d4be380f2e32341dea2b580f3cff62369fb17ab" }
 fs-core-connections = { git = "https://github.com/FreeSynergy-Net/fs-core-connections", rev = "3eef5bfa4c7dd35f336ab580444b785cb188ef6f" }
+fs-format-cargo-index = { git = "https://github.com/FreeSynergy-Net/fs-format-cargo-index", rev = "8b2a74ea78ed425474c2ba2d97eeab3f75a622ca" }
