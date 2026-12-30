@@ -141,14 +141,13 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 .ok()
                 .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
                 .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None)),
-            // a redirect is a status, never followed: the answer is not usable now
-            300..=399 => Err(pending(PendingWhy::UnreachableForNow, None)),
             404 => Err(Stop::Refused(HostRefusal::NotFound)),
             429 => Err(pending(PendingWhy::RateLimited, reset)),
             403 if answer.retry_after().is_some() || answer.remaining() == Some(0) => {
                 Err(pending(PendingWhy::RateLimited, reset))
             }
             401 | 403 => Err(Stop::Refused(HostRefusal::Forbidden)),
+            // a redirect (3xx) is a status, never followed, and every other status: the answer is not usable now
             _ => Err(pending(PendingWhy::UnreachableForNow, None)),
         }
     }
