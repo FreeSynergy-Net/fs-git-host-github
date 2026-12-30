@@ -93,8 +93,9 @@ impl Attestations for Collected {
     }
 }
 
-/// Download and attest every asset of the candidates. A refused asset is named and left out; a release with no attested asset is no
-/// release. The same crate and version offered twice (two repos) keeps the FIRST and names the second as refused.
+/// Download and attest every asset of the candidates. The port's digest and the listed length are CHECKED here, never trusted. A refused
+/// asset is named and left out; a release with no attested asset is no release. The same crate and version offered twice (two releases) is
+/// refused for BOTH.
 pub async fn collect<D: AssetDownload, A: AttestationCheck>(
     listing: Listing,
     downloads: &D,
@@ -105,55 +106,68 @@ pub async fn collect<D: AssetDownload, A: AttestationCheck>(
         shipped: listing.shipped,
         ..Collected::default()
     };
-    for candidate in &listing.candidates {
-        let mut release = Release {
+    // every asset that passed, with its release: the same crate and version from two releases is refused for BOTH (never first wins)
+    let mut passed: Vec<(usize, &AssetRef, Downloaded, Checked)> = Vec::new();
+    for (n, candidate) in listing.candidates.iter().enumerate() {
+        for asset in &candidate.assets {
+            match one(candidate, asset, downloads, attest).await {
+                Ok((downloaded, checked)) => passed.push((n, asset, downloaded, checked)),
+                Err(why) => out.refuse(candidate, &asset.file, &why),
+            }
+        }
+    }
+    let mut count: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for (n, asset, ..) in &passed {
+        *count
+            .entry((asset.name.as_str(), listing.candidates[*n].version.as_str()))
+            .or_default() += 1;
+    }
+    let mut releases: BTreeMap<usize, Release> = BTreeMap::new();
+    for (n, asset, downloaded, checked) in passed {
+        let candidate = &listing.candidates[n];
+        if count[&(asset.name.as_str(), candidate.version.as_str())] > 1 {
+            out.refuse(
+                candidate,
+                &asset.file,
+                "the same crate and version came twice",
+            );
+            continue;
+        }
+        let release = releases.entry(n).or_insert_with(|| Release {
             repo: candidate.repo.clone(),
             tag: candidate.tag.clone(),
             tag_commit: candidate.tag_commit.to_string(),
             attested_at: 0,
             assets: Vec::new(),
-        };
-        for asset in &candidate.assets {
-            match one(candidate, asset, downloads, attest).await {
-                Ok((downloaded, checked)) => {
-                    let key = (asset.name.clone(), candidate.version.clone());
-                    if out.files.contains_key(&key) {
-                        out.refuse(
-                            candidate,
-                            &asset.file,
-                            "the same crate and version came twice",
-                        );
-                        continue;
-                    }
-                    out.files.insert(key, downloaded.bytes);
-                    out.signers.insert(
-                        (
-                            candidate.repo.slug.clone(),
-                            candidate.tag.clone(),
-                            asset.name.clone(),
-                        ),
-                        checked.signer_commit,
-                    );
-                    release.assets.push(Asset {
-                        name: asset.name.clone(),
-                        version: candidate.version.clone(),
-                        sha256: downloaded.sha256,
-                        attested_at: checked.time,
-                        run_uri: checked.run_uri,
-                    });
-                }
-                Err(why) => out.refuse(candidate, &asset.file, &why),
-            }
-        }
+        });
+        out.files.insert(
+            (asset.name.clone(), candidate.version.clone()),
+            downloaded.bytes,
+        );
+        out.signers.insert(
+            (
+                candidate.repo.slug.clone(),
+                candidate.tag.clone(),
+                asset.name.clone(),
+            ),
+            checked.signer_commit,
+        );
+        release.assets.push(Asset {
+            name: asset.name.clone(),
+            version: candidate.version.clone(),
+            sha256: downloaded.sha256,
+            attested_at: checked.time,
+            run_uri: checked.run_uri,
+        });
+    }
+    for mut release in releases.into_values() {
         release.attested_at = release
             .assets
             .iter()
             .map(|a| a.attested_at)
             .min()
             .unwrap_or(0);
-        if !release.assets.is_empty() {
-            out.releases.push(release);
-        }
+        out.releases.push(release);
     }
     out
 }
@@ -165,6 +179,13 @@ async fn one<D: AssetDownload, A: AttestationCheck>(
     attest: &A,
 ) -> Result<(Downloaded, Checked), String> {
     let downloaded = downloads.download(&candidate.repo, asset).await?;
+    // the port's answer is not trusted: the digest is computed here from the bytes, and the length must be the one the host listed
+    if downloaded.bytes.len() as u64 != asset.size {
+        return Err("the bytes are not as long as the host listed".into());
+    }
+    if fs_format_cargo_index::sha256_hex(&downloaded.bytes) != downloaded.sha256 {
+        return Err("the digest of the port is not the digest of the bytes".into());
+    }
     let checked = attest.attest(candidate, asset, &downloaded)?;
     Ok((downloaded, checked))
 }

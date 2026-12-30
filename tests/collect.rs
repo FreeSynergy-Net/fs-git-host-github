@@ -18,9 +18,13 @@ impl AssetDownload for Bytes {
         if asset.name == "missing" {
             return Err("the body was shorter than the host said".into());
         }
+        let bytes = asset.name.as_bytes().to_vec();
         Ok(Downloaded {
-            sha256: format!("{:0>64}", asset.id),
-            bytes: asset.name.as_bytes().to_vec(),
+            sha256: match asset.name.as_str() {
+                "lying" => "0".repeat(64),
+                _ => fs_format_cargo_index::sha256_hex(&bytes),
+            },
+            bytes,
         })
     }
 }
@@ -37,6 +41,14 @@ impl AttestationCheck for Attests {
             run_uri: format!("run/{}", asset.id),
             signer_commit: "e".repeat(40),
         })
+    }
+}
+
+fn names_len(name: &str) -> u64 {
+    if name == "short" {
+        99
+    } else {
+        name.len() as u64
     }
 }
 
@@ -57,7 +69,7 @@ fn candidate(slug: &str, tag: &str, version: &str, names: &[(&str, u64)]) -> Can
                 file: format!("{name}-{version}.crate"),
                 id: *id,
                 name: (*name).into(),
-                size: 5,
+                size: names_len(name),
             })
             .collect(),
     }
@@ -70,7 +82,13 @@ fn attested_assets_become_a_release_and_the_pure_traits_answer_from_it() {
             "FreeSynergy-Net/rows",
             "v1.0.0",
             "1.0.0",
-            &[("rows", 7), ("unsigned", 8), ("missing", 9)],
+            &[
+                ("rows", 7),
+                ("unsigned", 8),
+                ("missing", 9),
+                ("lying", 10),
+                ("short", 11),
+            ],
         )],
         ..Listing::default()
     };
@@ -92,12 +110,14 @@ fn attested_assets_become_a_release_and_the_pure_traits_answer_from_it() {
         vec![
             "unsigned-1.0.0.crate: no attestation",
             "missing-1.0.0.crate: the body was shorter than the host said",
+            "lying-1.0.0.crate: the digest of the port is not the digest of the bytes",
+            "short-1.0.0.crate: the bytes are not as long as the host listed",
         ]
     );
 }
 
 #[test]
-fn a_release_with_no_attested_asset_is_no_release_and_a_version_twice_keeps_the_first() {
+fn a_release_with_no_attested_asset_is_no_release_and_a_version_twice_is_refused_for_both() {
     let listing = Listing {
         candidates: vec![
             candidate("FreeSynergy-Net/a", "v1.0.0", "1.0.0", &[("unsigned", 1)]),
@@ -108,10 +128,13 @@ fn a_release_with_no_attested_asset_is_no_release_and_a_version_twice_keeps_the_
     };
     let got = futures::executor::block_on(collect(listing, &Bytes, &Attests));
     let slugs: Vec<String> = got.all().iter().map(|r| r.repo.slug.clone()).collect();
-    assert_eq!(slugs, vec!["FreeSynergy-Net/b".to_owned()]);
-    assert!(
-        got.refusals
-            .iter()
-            .any(|r| r.what.contains("came twice") && r.repo.ends_with("/c"))
-    );
+    assert_eq!(slugs, Vec::<String>::new());
+    assert_eq!(got.bytes("same", "1.0.0"), None);
+    let twice: Vec<&str> = got
+        .refusals
+        .iter()
+        .filter(|r| r.what.contains("came twice"))
+        .map(|r| r.repo.as_str())
+        .collect();
+    assert_eq!(twice, vec!["FreeSynergy-Net/b", "FreeSynergy-Net/c"]);
 }
