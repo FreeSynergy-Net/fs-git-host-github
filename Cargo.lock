@@ -41,8 +41,8 @@ dependencies = [
 
 [[package]]
 name = "fs-module-git"
-version = "0.2.0"
-source = "git+https://github.com/FreeSynergy-Net/fs-module-git?rev=e1c6cca3a823b8dd3b4424d40bf9507a1eb42fb2#e1c6cca3a823b8dd3b4424d40bf9507a1eb42fb2"
+version = "0.4.0"
+source = "git+https://github.com/FreeSynergy-Net/fs-module-git?rev=752957258905763e219ae8285594fff4750694c8#752957258905763e219ae8285594fff4750694c8"
 dependencies = [
  "async-trait",
  "fs-core-time",
