@@ -42,6 +42,6 @@ fn a_run_of_another_commit_costs_no_jobs_call() {
     let Answer::Facts { value, cost, .. } = runs(&reader(&fake, 0)) else {
         panic!("facts")
     };
-    assert!(value.is_empty());
+    assert_eq!(value, vec![]);
     assert_eq!(cost.0, 1);
 }
