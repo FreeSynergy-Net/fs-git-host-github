@@ -32,9 +32,25 @@ fn org_page(repos: &[String]) -> String {
 }
 
 fn route_org(fake: Fake, repos: &[String]) -> Fake {
-    fake.with(
+    let fake = fake.with(
         &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=1"),
         ok(&org_page(repos)),
+    );
+    // only an EMPTY page ends a list
+    if repos.is_empty() {
+        fake
+    } else {
+        fake.with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=2"),
+            ok("[]"),
+        )
+    }
+}
+
+fn empty_page_after(fake: Fake, name: &str) -> Fake {
+    fake.with(
+        &format!("/repos/{ORG}/{name}/releases?per_page=100&page=2"),
+        ok("[]"),
     )
 }
 
@@ -62,7 +78,10 @@ fn on_main(fake: Fake, name: &str, status: &str) -> Fake {
 
 #[test]
 fn a_good_release_is_a_candidate_with_its_assets_and_shipped_versions() {
-    let fake = route_org(Fake::default(), &[repo_json("rows", false)]);
+    let fake = empty_page_after(
+        route_org(Fake::default(), &[repo_json("rows", false)]),
+        "rows",
+    );
     let fake = fake.with(
         &format!("/repos/{ORG}/rows/releases?per_page=100&page=1"),
         ok(&format!(
@@ -115,7 +134,7 @@ fn the_named_refusals_leave_only_their_release_out() {
             ]
         ),
     );
-    let fake = fake.with(
+    let fake = empty_page_after(fake, "rows").with(
         &format!("/repos/{ORG}/rows/releases?per_page=100&page=1"),
         ok(&releases),
     );
@@ -147,10 +166,15 @@ fn a_full_page_asks_for_the_next_one_and_a_failed_page_fails_the_run() {
     let full: Vec<String> = (0..100)
         .map(|n| repo_json(&format!("r{n}"), true))
         .collect();
-    let fake = route_org(Fake::default(), &full).with(
-        &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=2"),
-        bare(500),
-    );
+    let fake = Fake::default()
+        .with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=1"),
+            ok(&org_page(&full)),
+        )
+        .with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=2"),
+            bare(500),
+        );
     let answer = futures::executor::block_on(reader(&fake, 0).list_releases());
     assert!(
         matches!(answer, Err(CollectError::CouldNotAsk(_))),
@@ -174,4 +198,25 @@ fn an_empty_organisation_and_an_org_without_releases_are_alarms() {
         futures::executor::block_on(reader(&fake, 0).list_releases()),
         Err(CollectError::Red(_))
     ));
+}
+
+#[test]
+fn a_short_page_in_the_middle_does_not_end_the_list() {
+    let fake = Fake::default()
+        .with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=1"),
+            ok(&org_page(&[repo_json("one", true)])),
+        )
+        .with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=2"),
+            ok(&org_page(&[repo_json("two", true)])),
+        )
+        .with(
+            &format!("/orgs/{ORG}/repos?per_page=100&type=all&page=3"),
+            ok("[]"),
+        );
+    let listing = futures::executor::block_on(reader(&fake, 0).list_releases());
+    // both repos were read (both are forks: named, no release at all is the alarm that follows)
+    assert!(matches!(listing, Err(CollectError::Red(_))));
+    assert_eq!(fake.seen.lock().expect("lock").len(), 3);
 }

@@ -7,7 +7,7 @@ use fs_core_connections::HttpGet;
 use fs_module_git::{CommitId, HostRefusal, PendingWhy, RefName, RemoteRef};
 use serde_json::Value;
 
-use super::releases::{MAX_PAGES, ORG, PER_PAGE};
+use super::releases::{MAX_PAGES, ORG};
 use super::{GitHubReader, Stop, pending};
 use crate::ports::Clock;
 use crate::release_types::CollectError;
@@ -22,11 +22,11 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             let items = value
                 .as_array()
                 .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None))?;
-            let short = items.len() < PER_PAGE;
-            all.extend(items.iter().cloned());
-            if short {
+            // A short page is NOT the end (the host may serve one in the middle): only an EMPTY page ends the list.
+            if items.is_empty() {
                 return Ok(all);
             }
+            all.extend(items.iter().cloned());
         }
         Err(pending(PendingWhy::Incomplete, None))
     }
