@@ -125,7 +125,7 @@ dependencies = [
 [[package]]
 name = "fs-core-connections"
 version = "0.2.0"
-source = "git+https://github.com/FreeSynergy-Net/fs-core-connections?rev=50fe0ec88d0b5a09487a12dd19247dbac43bbe78#50fe0ec88d0b5a09487a12dd19247dbac43bbe78"
+source = "git+https://github.com/FreeSynergy-Net/fs-core-connections?rev=12c7cc152f032005321cbe16f39c8d058e85aa66#12c7cc152f032005321cbe16f39c8d058e85aa66"
 dependencies = [
  "async-trait",
 ]
