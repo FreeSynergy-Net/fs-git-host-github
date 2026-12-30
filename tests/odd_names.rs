@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use fs_core_connections::{HttpGet, Response, Unreachable, UnreachableReason};
+use fs_core_connections::{GetOptions, HttpGet, Sink, Streamed, Unreachable, UnreachableReason};
 use fs_core_time::Utc;
 use fs_git_host_github::{Clock, GitHubReader};
 use fs_module_git::{Answer, CiScope, CommitId, HostCiRead, HostRepo, RefName};
@@ -17,14 +17,21 @@ struct Only(Mutex<HashMap<String, Vec<u8>>>);
 
 #[async_trait]
 impl HttpGet for &Only {
-    async fn get(&self, path: &str, _: Option<&str>) -> Result<Response, Unreachable> {
+    async fn get_into(
+        &self,
+        path: &str,
+        _: GetOptions,
+        _: Option<&str>,
+        sink: &mut Sink<'_>,
+    ) -> Result<Streamed, Unreachable> {
         let body = self
             .0
             .lock()
             .expect("lock")
             .remove(path)
             .ok_or(Unreachable::new(UnreachableReason::Network))?;
-        Ok(Response::new(200, body).expect("a body within the bound"))
+        sink(&body).map_err(|_| Unreachable::new(UnreachableReason::Stopped))?;
+        Streamed::body(200, body.len() as u64)
     }
 }
 

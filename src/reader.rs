@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::encode::{encode, encode_path};
 use crate::map;
-use fs_core_connections::{HttpGet, Response, UnreachableReason, check_entity_tag};
+use fs_core_connections::{
+    HttpGet, Outcome, Response, UnreachableReason, check_entity_tag, get_buffered,
+};
 
 use crate::ports::Clock;
 
@@ -103,9 +105,7 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             )
         };
         *calls += 1;
-        let answer = self
-            .http
-            .get(path, known.as_deref())
+        let answer = get_buffered(&self.http, path, known.as_deref())
             .await
             .map_err(|e| match e.reason() {
                 // a refused lease is not a matter of waiting
@@ -113,8 +113,8 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 _ => pending(PendingWhy::UnreachableForNow, None),
             })?;
         if let Ok(mut state) = self.state.lock() {
-            state.remaining = answer.remaining().or(state.remaining);
-            state.reset = answer.reset().or(state.reset);
+            state.remaining = answer.head().remaining().or(state.remaining);
+            state.reset = answer.head().reset().or(state.reset);
         }
         let body = self.body_of(&key, &answer, floor_reset)?;
         serde_json::from_slice(&body).map_err(|_| pending(PendingWhy::UnreachableForNow, None))
@@ -122,10 +122,19 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
 
     /// The body of an answer by its status; a 304 gives the cached body of the key.
     fn body_of(&self, key: &str, answer: &Response, reset: Option<i64>) -> Result<Vec<u8>, Stop> {
-        let reset = answer.reset().or(reset);
-        match answer.status() {
-            200 => {
-                if let (Some(etag), Ok(mut state)) = (answer.etag(), self.state.lock()) {
+        let head = answer.head();
+        let reset = head.reset().or(reset);
+        match (answer.outcome(), answer.status()) {
+            // a move is an answer, never followed: nothing here is usable now
+            (Outcome::Moved { .. }, _) => Err(pending(PendingWhy::UnreachableForNow, None)),
+            (Outcome::NotModified, _) => self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
+                .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None)),
+            (_, 200) => {
+                if let (Some(etag), Ok(mut state)) = (head.etag(), self.state.lock()) {
                     if state.cache.len() >= MAX_CACHED {
                         state.cache.clear();
                     }
@@ -135,19 +144,13 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
                 }
                 Ok(answer.body().to_vec())
             }
-            304 => self
-                .state
-                .lock()
-                .ok()
-                .and_then(|state| state.cache.get(key).map(|(_, body)| body.clone()))
-                .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None)),
-            404 => Err(Stop::Refused(HostRefusal::NotFound)),
-            429 => Err(pending(PendingWhy::RateLimited, reset)),
-            403 if answer.retry_after().is_some() || answer.remaining() == Some(0) => {
+            (_, 404) => Err(Stop::Refused(HostRefusal::NotFound)),
+            (_, 429) => Err(pending(PendingWhy::RateLimited, reset)),
+            (_, 403) if head.retry_after().is_some() || head.remaining() == Some(0) => {
                 Err(pending(PendingWhy::RateLimited, reset))
             }
-            401 | 403 => Err(Stop::Refused(HostRefusal::Forbidden)),
-            // a redirect (3xx) is a status, never followed, and every other status: the answer is not usable now
+            (_, 401 | 403) => Err(Stop::Refused(HostRefusal::Forbidden)),
+            // every other status: the answer is not usable now
             _ => Err(pending(PendingWhy::UnreachableForNow, None)),
         }
     }
