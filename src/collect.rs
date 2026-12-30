@@ -116,11 +116,14 @@ pub async fn collect<D: AssetDownload, A: AttestationCheck>(
             }
         }
     }
+    // twins are counted over the LISTED assets, not the ones that passed: if one twin fails its download, the other is still refused
     let mut count: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for (n, asset, ..) in &passed {
-        *count
-            .entry((asset.name.as_str(), listing.candidates[*n].version.as_str()))
-            .or_default() += 1;
+    for candidate in &listing.candidates {
+        for asset in &candidate.assets {
+            *count
+                .entry((asset.name.as_str(), candidate.version.as_str()))
+                .or_default() += 1;
+        }
     }
     let mut releases: BTreeMap<usize, Release> = BTreeMap::new();
     for (n, asset, downloaded, checked) in passed {

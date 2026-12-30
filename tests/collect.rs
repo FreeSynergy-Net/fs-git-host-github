@@ -15,7 +15,7 @@ struct Bytes;
 #[async_trait]
 impl AssetDownload for Bytes {
     async fn download(&self, _: &RepoFacts, asset: &AssetRef) -> Result<Downloaded, String> {
-        if asset.name == "missing" {
+        if asset.name == "missing" || asset.id == 99 {
             return Err("the body was shorter than the host said".into());
         }
         let bytes = asset.name.as_bytes().to_vec();
@@ -137,4 +137,22 @@ fn a_release_with_no_attested_asset_is_no_release_and_a_version_twice_is_refused
         .map(|r| r.repo.as_str())
         .collect();
     assert_eq!(twice, vec!["FreeSynergy-Net/b", "FreeSynergy-Net/c"]);
+}
+
+#[test]
+fn a_twin_whose_other_copy_failed_its_download_is_refused_too() {
+    let listing = Listing {
+        candidates: vec![
+            candidate("FreeSynergy-Net/b", "v1.0.0", "1.0.0", &[("dup", 10)]),
+            candidate("FreeSynergy-Net/c", "v1.0.0", "1.0.0", &[("dup", 99)]),
+        ],
+        ..Listing::default()
+    };
+    let got = futures::executor::block_on(collect(listing, &Bytes, &Attests));
+    assert_eq!(
+        got.all().len(),
+        0,
+        "the copy that passed is not taken alone"
+    );
+    assert_eq!(got.bytes("dup", "1.0.0"), None);
 }
