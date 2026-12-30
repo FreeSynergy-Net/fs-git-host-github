@@ -9,50 +9,22 @@
 
 use fs_core_connections::HttpGet;
 use fs_format_cargo_index::RepoFacts;
-use fs_module_git::{CommitId, HostRefusal, PendingWhy, RefName, RemoteRef};
+
 use serde_json::Value;
 
-use super::{GitHubReader, Stop, pending};
+use super::{GitHubReader, Stop};
 use crate::ports::Clock;
+use crate::release_types::{AssetRef, Candidate, CollectError, Listing};
 use crate::release_words::{crate_name, flag, split_tag, text, valid_slug};
 
 /// The organisation whose repositories are listed (a floor in code).
 pub const ORG: &str = "FreeSynergy-Net";
 /// The page size asked for.
-const PER_PAGE: usize = 100;
+pub(super) const PER_PAGE: usize = 100;
 /// The most pages of one listing (a listing that never ends is an error, not a long run).
-const MAX_PAGES: usize = 200;
+pub(super) const MAX_PAGES: usize = 200;
 /// The most bytes a `.crate` asset may have (a floor, the same as the old tool).
 pub const MAX_CRATE_BYTES: u64 = 10 * 1024 * 1024;
-
-/// Why a listing stopped.
-#[derive(Debug, PartialEq, Eq)]
-pub enum CollectError {
-    /// The host could not be asked (a failed call, the rate limit, no network): not a difference, the night does not count.
-    CouldNotAsk(String),
-    /// The host answered and the answer is an alarm or has the wrong shape (an empty organisation, no releases at all, a missing field).
-    Red(String),
-}
-
-impl From<String> for CollectError {
-    fn from(why: String) -> Self {
-        Self::Red(why)
-    }
-}
-
-impl std::fmt::Display for CollectError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::CouldNotAsk(why) | Self::Red(why) => f.write_str(why),
-        }
-    }
-}
-
-impl From<&str> for CollectError {
-    fn from(why: &str) -> Self {
-        Self::Red(why.to_owned())
-    }
-}
 
 impl From<Stop> for CollectError {
     fn from(stop: Stop) -> Self {
@@ -63,85 +35,7 @@ impl From<Stop> for CollectError {
     }
 }
 
-/// Something that got no row, with the floor that refused it (for the run report).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
-    /// `Owner/name`.
-    pub repo: String,
-    /// The tag (empty for a whole repo).
-    pub tag: String,
-    /// What was refused and why.
-    pub what: String,
-}
-
-/// One `.crate` asset of a release, as the host lists it (not yet downloaded).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetRef {
-    /// The asset's file name.
-    pub file: String,
-    /// The host's id of the asset (the download path).
-    pub id: u64,
-    /// The crate name read from the file name and the tag's version.
-    pub name: String,
-    /// The size the host lists.
-    pub size: u64,
-}
-
-/// A release that passed the shape floors (a live annotated tag of a commit on main, crate assets of the tag's shape).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    /// The repository.
-    pub repo: RepoFacts,
-    /// The tag.
-    pub tag: String,
-    /// The version the tag names.
-    pub version: String,
-    /// The commit the annotated tag points to.
-    pub tag_commit: CommitId,
-    /// The assets to download, in the host's order.
-    pub assets: Vec<AssetRef>,
-}
-
-/// What one listing found.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Listing {
-    /// The releases to download and attest.
-    pub candidates: Vec<Candidate>,
-    /// What was left out.
-    pub refusals: Vec<Refusal>,
-    /// Every `(crate, version)` a release of an eligible tag listed as a crate asset of its tag's shape, downloaded or not: what the
-    /// organisation shipped, for the check that no version is missing below one that has a row.
-    pub shipped: Vec<(String, String)>,
-}
-
-impl Listing {
-    fn refuse(&mut self, repo: &str, tag: &str, what: &str) {
-        self.refusals.push(Refusal {
-            repo: repo.into(),
-            tag: tag.into(),
-            what: what.into(),
-        });
-    }
-}
-
 impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
-    /// All pages of a list path (`...?per_page=100`), read until a page is short.
-    async fn pages(&self, base: &str, calls: &mut u32) -> Result<Vec<Value>, Stop> {
-        let mut all = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let value = self.fetch(&format!("{base}&page={page}"), calls).await?;
-            let items = value
-                .as_array()
-                .ok_or_else(|| pending(PendingWhy::UnreachableForNow, None))?;
-            let short = items.len() < PER_PAGE;
-            all.extend(items.iter().cloned());
-            if short {
-                return Ok(all);
-            }
-        }
-        Err(pending(PendingWhy::Incomplete, None))
-    }
-
     /// Lists every release of every repository of the organisation, with the tag check and the main check.
     ///
     /// # Errors
@@ -298,44 +192,5 @@ impl<H: HttpGet, C: Clock> GitHubReader<H, C> {
             });
         }
         Ok(())
-    }
-
-    /// The commit an ANNOTATED tag points to; `Err(Err(why))` is a named refusal (lightweight tag, a tag of a tag, a tag of a tree).
-    async fn annotated_commit(
-        &self,
-        slug: &str,
-        tag: &str,
-        calls: &mut u32,
-    ) -> Result<Result<CommitId, &'static str>, CollectError> {
-        let repo = fs_module_git::HostRepo::new(ORG, slug.trim_start_matches("FreeSynergy-Net/"))
-            .map_err(|_| format!("{slug:?} is not a repo of {ORG}"))?;
-        let name = RefName::full(&format!("refs/tags/{tag}"))
-            .map_err(|_| format!("{tag:?} is not a tag name"))?;
-        match self.remote_ref_of(&repo, &name, calls).await {
-            Ok(Some(RemoteRef::AnnotatedTag { commit, .. })) => Ok(Ok(commit)),
-            Ok(Some(RemoteRef::Commit(_))) => Ok(Err("the tag is not annotated")),
-            Ok(Some(_)) => Ok(Err("the tag does not point to a commit")),
-            // the release lists a tag the host has no ref for: the host contradicts itself
-            Ok(None) | Err(Stop::Refused(HostRefusal::NotFound)) => {
-                Ok(Err("the release names a tag the host does not have"))
-            }
-            Err(stop) => Err(stop.into()),
-        }
-    }
-
-    /// Is the commit on main? `compare/<commit>...heads/main` says `ahead` or `identical` when it is; `behind` and `diverged` say it is NOT.
-    async fn on_main(
-        &self,
-        slug: &str,
-        commit: &CommitId,
-        calls: &mut u32,
-    ) -> Result<bool, CollectError> {
-        let answer = self
-            .fetch(
-                &format!("/repos/{slug}/compare/{commit}...heads/main"),
-                calls,
-            )
-            .await?;
-        Ok(matches!(text(&answer, "status")?, "ahead" | "identical"))
     }
 }

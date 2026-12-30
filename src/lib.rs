@@ -12,6 +12,7 @@ mod encode;
 mod map;
 mod ports;
 mod reader;
+mod release_types;
 mod release_words;
 
 pub use collect::{AssetDownload, AttestationCheck, Checked, Collected, Downloaded, collect};
